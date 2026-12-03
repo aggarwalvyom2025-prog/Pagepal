@@ -33,8 +33,9 @@ function requireStudent(req, res, next) {
   if (!student) return res.status(401).json({ error: 'Please register first.' });
   req.student = student;
   next();
-}app.use(express.static(path.join(__dirname, 'public')));
-app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+}
+
+app.use(express.static('Public'));
 
 // Register a student
 app.post('/register', express.json(), (req, res) => {
@@ -187,4 +188,4 @@ app.post('/notes', requireStudent, upload.array('pages', 10), async (req, res) =
 });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`NoteSnap running on port ${PORT}`));
+app.listen(PORT, () => console.log(`SnapNotes running on port ${PORT}`));
