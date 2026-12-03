@@ -1,5 +1,5 @@
 {
-  "name": "notesnap",
+  "name": "snapnotes",
   "scripts": { "start": "node server.js" },
   "engines": { "node": ">=18" },
   "dependencies": {
