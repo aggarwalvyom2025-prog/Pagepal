@@ -35,7 +35,7 @@ function requireStudent(req, res, next) {
   next();
 }
 
-app.use(express.static('Public'));
+app.use(express.static('public'));
 
 // Register a student
 app.post('/register', express.json(), (req, res) => {
