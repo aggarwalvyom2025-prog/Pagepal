@@ -21,13 +21,16 @@ main{max-width:860px;margin:0 auto;padding:0 5vw 50px}
 .card{background:#fff;border:1px solid var(--line);border-radius:18px;padding:24px;margin-top:18px;box-shadow:0 8px 24px #14213d0f}
 .card h2{margin:0 0 6px}
 label{display:block;margin-top:14px;font-weight:700}
-input[type=text],input[type=email],select{width:100%;padding:12px;margin-top:6px;font:inherit;border:2px solid var(--line);border-radius:10px;background:#fff;color:var(--ink)}
-input:focus,select:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 4px #2b59ff22}
+input[type=text],input[type=email],select,textarea{width:100%;padding:12px;margin-top:6px;font:inherit;border:2px solid var(--line);border-radius:10px;background:#fff;color:var(--ink)}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 4px #2b59ff22}
 button{background:var(--blue);color:#fff;border:0;border-radius:10px;padding:13px 22px;font-size:1rem;font-weight:700;cursor:pointer;margin-top:18px}
 button:hover{filter:brightness(1.08)}
 button:disabled{opacity:.6;cursor:wait}
 button.ghost{background:#fff;color:var(--ink);border:2px solid var(--line);margin:0}
 button.link{background:none;color:var(--blue);padding:0;margin:0 0 0 8px;text-decoration:underline;font-size:.95rem;font-weight:500}
+.stars{display:flex;gap:4px;margin:8px 0 0}
+.stars button{background:none;color:#cbd3ea;border:0;margin:0;padding:0 2px;font-size:2.2rem;line-height:1.2;cursor:pointer}
+.stars button.on{color:#f5a623}
 .msg{min-height:1.5em;color:#c92a2a;margin:8px 0 0}
 .drop{display:block;margin-top:14px;padding:30px 16px;border:3px dashed var(--blue);border-radius:16px;text-align:center;cursor:pointer;background:#f3f6ff;font-weight:700}
 .drop.over{background:#2b59ff18}
@@ -61,7 +64,7 @@ footer{text-align:center;color:var(--muted);padding:20px}
 .dev .names{font:800 1.4rem "Bricolage Grotesque",system-ui,sans-serif}
 .dev a.mail{display:inline-block;margin-top:10px;background:#fff;color:var(--blue);font:700 1rem "Bricolage Grotesque",system-ui,sans-serif;padding:11px 20px;border-radius:10px;text-decoration:none;word-break:break-all}
 .dev a.mail:hover{filter:brightness(.95)}
-@media print{header,footer,#ui,#out .actions{display:none!important}.sec{break-inside:avoid}}
+@media print{header,footer,#ui,#out .actions,#rate{display:none!important}.sec{break-inside:avoid}}
 </style>
 </head>
 <body>
@@ -74,20 +77,24 @@ footer{text-align:center;color:var(--muted);padding:20px}
     </section>
 
     <div class="steps">
-      <div class="step" style="--c:#2b59ff"><b>1. Register</b><br>Tell us your name, school and standard.</div>
+      <div class="step" style="--c:#2b59ff"><b>1. Sign in</b><br>Use your Google account.</div>
       <div class="step" style="--c:#e4572e"><b>2. Upload</b><br>Add photos of your chapter pages.</div>
       <div class="step" style="--c:#2f9e5b"><b>3. Study</b><br>Read, copy or print your notes.</div>
     </div>
 
-    <!-- Registration -->
+    <!-- Sign in with Google -->
     <div id="register" class="card" style="display:none">
-      <h2>Register first</h2>
-      <p>Please tell us who you are before making notes.</p>
-      <form id="regForm">
-        <label for="name">Your name</label>
-        <input type="text" id="name" maxlength="60" required>
-        <label for="email">Email address</label>
-        <input type="email" id="email" maxlength="100" required>
+      <h2>Sign in with Google</h2>
+      <p>Use your Google account to continue. You stay signed in on this device, so you only do this once.</p>
+      <div id="gbtn"></div>
+      <p class="msg" id="regStatus"></p>
+    </div>
+
+    <!-- One-time profile -->
+    <div id="profile" class="card" style="display:none">
+      <h2>One last step</h2>
+      <p id="profHello"></p>
+      <form id="profForm">
         <label for="standard">Standard</label>
         <select id="standard" required>
           <option value="">Choose your standard</option>
@@ -99,14 +106,14 @@ footer{text-align:center;color:var(--muted);padding:20px}
         </select>
         <label for="school">School name</label>
         <input type="text" id="school" maxlength="100" required>
-        <button type="submit" id="regBtn">Register and continue</button>
-        <p class="msg" id="regStatus"></p>
+        <button type="submit" id="profBtn">Save and continue</button>
+        <p class="msg" id="profStatus"></p>
       </form>
     </div>
 
     <!-- Upload -->
     <div id="app" class="card" style="display:none">
-      <p style="margin-top:0"><strong id="hello"></strong> <button class="link" id="switch">Not you? Register again</button></p>
+      <p style="margin-top:0"><strong id="hello"></strong> <button class="link" id="switch">Not you? Sign out</button></p>
       <label class="drop" id="drop">
         <input type="file" id="files" accept="image/*" multiple hidden>
         <span id="dropText">📷 Tap to choose photos or take one with your camera</span>
@@ -155,6 +162,26 @@ footer{text-align:center;color:var(--muted);padding:20px}
   <!-- Notes -->
   <div id="out" style="display:none">
     <div id="notes"></div>
+
+    <div id="rate" class="card" style="display:none">
+      <h2>How did we do?</h2>
+      <p>Please rate SnapNotes. Writing a review is optional.</p>
+      <div class="stars" id="stars">
+        <button type="button" data-n="1" aria-label="1 star">★</button>
+        <button type="button" data-n="2" aria-label="2 stars">★</button>
+        <button type="button" data-n="3" aria-label="3 stars">★</button>
+        <button type="button" data-n="4" aria-label="4 stars">★</button>
+        <button type="button" data-n="5" aria-label="5 stars">★</button>
+      </div>
+      <label for="reviewText">Your review (optional)</label>
+      <textarea id="reviewText" rows="3" maxlength="500"></textarea>
+      <div class="actions" style="margin-top:14px">
+        <button id="sendReview" style="margin-top:0">Send</button>
+        <button class="ghost" id="skipReview">Not now</button>
+      </div>
+      <p class="msg" id="rateStatus"></p>
+    </div>
+
     <div class="actions">
       <button class="ghost" id="copy">📋 Copy notes</button>
       <button class="ghost" id="print">🖨️ Print / Save as PDF</button>
@@ -162,63 +189,119 @@ footer{text-align:center;color:var(--muted);padding:20px}
     </div>
   </div>
 </main>
-<footer>© SnapNotes. Made for students.</footer>
+<footer>© SnapNotes. Made for students. · <a href="/privacy.html" style="color:inherit">Privacy Policy</a></footer>
 
+<script src="https://accounts.google.com/gsi/client" async defer></script>
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const KEY = 'notesnap_student';
 const COLORS = ['#2b59ff','#e4572e','#2f9e5b','#9c36b5','#d9480f','#0c8599','#d6336c','#5f3dc4'];
-let student = null, picked = [];
+let student = null, picked = [], reviewed = false, stars = 0, gReady = false;
 try { student = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
 
-function showRegister(msg) {
+function showSignIn(msg) {
   $('register').style.display = 'block';
+  $('profile').style.display = 'none';
   $('app').style.display = 'none';
   $('regStatus').textContent = msg || '';
+  setupGoogle();
+}
+function showProfile() {
+  $('register').style.display = 'none';
+  $('profile').style.display = 'block';
+  $('app').style.display = 'none';
+  $('profHello').textContent = 'Welcome, ' + student.name + '! Tell us your standard and school so the notes match your level.';
 }
 function showApp() {
   $('register').style.display = 'none';
+  $('profile').style.display = 'none';
   $('app').style.display = 'block';
   $('hello').textContent = 'Hello, ' + student.name + '!';
 }
-function forget() { localStorage.removeItem(KEY); student = null; }
+function forget() {
+  localStorage.removeItem(KEY);
+  student = null;
+  try { google.accounts.id.disableAutoSelect(); } catch (e) {}
+}
 
 async function start() {
-  if (!student) return showRegister();
+  if (!student) return showSignIn();
   try {
     const r = await fetch('/me', { headers: { 'x-student-id': student.id } });
-    if (r.status === 401) { forget(); return showRegister('Please register again.'); }
+    if (r.status === 401) { forget(); return showSignIn('Please sign in with Google.'); }
+    const j = await r.json();
+    student.name = j.name;
+    reviewed = !!j.hasReviewed;
+    if (j.needsProfile) return showProfile();
   } catch (e) { /* server problem: show the app anyway */ }
   showApp();
 }
 
-// Registration
-$('regForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  $('regBtn').disabled = true;
-  $('regStatus').textContent = '';
+// Google sign-in
+function waitForGoogle() {
+  return new Promise((resolve, reject) => {
+    let tries = 0;
+    const t = setInterval(() => {
+      if (window.google && google.accounts && google.accounts.id) { clearInterval(t); resolve(); }
+      else if (++tries > 100) { clearInterval(t); reject(new Error('timeout')); }
+    }, 100);
+  });
+}
+async function setupGoogle() {
+  if (gReady) return;
   try {
-    const res = await fetch('/register', {
+    const cfg = await (await fetch('/config')).json();
+    if (!cfg.googleClientId) { $('regStatus').textContent = 'Google sign-in is not set up yet. Please tell the website owner.'; return; }
+    await waitForGoogle();
+    google.accounts.id.initialize({ client_id: cfg.googleClientId, callback: onGoogle });
+    google.accounts.id.renderButton($('gbtn'), { theme: 'outline', size: 'large', text: 'continue_with', shape: 'pill' });
+    gReady = true;
+  } catch (e) {
+    $('regStatus').textContent = 'Could not load Google sign-in. Check your internet and refresh the page.';
+  }
+}
+async function onGoogle(resp) {
+  $('regStatus').textContent = 'Signing you in...';
+  try {
+    const res = await fetch('/auth/google', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: $('name').value, email: $('email').value,
-        standard: $('standard').value, school: $('school').value,
-      }),
+      body: JSON.stringify({ credential: resp.credential }),
     });
     const json = await res.json();
-    if (!res.ok) throw new Error(json.error || 'Could not register.');
+    if (!res.ok) throw new Error(json.error || 'Sign-in failed.');
     student = { id: json.id, name: json.name };
     localStorage.setItem(KEY, JSON.stringify(student));
-    showApp();
+    $('regStatus').textContent = '';
+    start();
   } catch (err) {
     $('regStatus').textContent = err.message;
   }
-  $('regBtn').disabled = false;
+}
+$('switch').onclick = () => { forget(); showSignIn(); };
+
+// One-time profile (standard and school)
+$('profForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('profBtn').disabled = true;
+  $('profStatus').textContent = '';
+  try {
+    const res = await fetch('/profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-student-id': student.id },
+      body: JSON.stringify({ standard: $('standard').value, school: $('school').value }),
+    });
+    const json = await res.json();
+    if (res.status === 401) { forget(); return showSignIn('Please sign in with Google.'); }
+    if (!res.ok) throw new Error(json.error || 'Could not save.');
+    showApp();
+  } catch (err) {
+    $('profStatus').textContent = err.message;
+  }
+  $('profBtn').disabled = false;
 });
-$('switch').onclick = () => { forget(); showRegister(); };
 
 // Choosing photos
 function setFiles(list) {
@@ -267,6 +350,7 @@ function showNotes(markdown) {
   $('notes').appendChild(out);
   $('ui').style.display = 'none';
   $('out').style.display = 'block';
+  showRate();
   window.scrollTo(0, 0);
 }
 
@@ -305,7 +389,8 @@ $('go').onclick = async () => {
     const text = await res.text();
     let json = null;
     try { json = JSON.parse(text); } catch (e) {}
-    if (res.status === 401) { forget(); showRegister('Please register again.'); return; }
+    if (res.status === 401) { forget(); showSignIn('Please sign in with Google.'); return; }
+    if (res.status === 403 && json && json.error) { showProfile(); return; }
     if (!json) throw new Error('The server did not answer properly (error ' + res.status + '). It may be waking up or busy. Wait a minute and try again, or choose fewer photos.');
     if (!res.ok) throw new Error(json.error);
     showNotes(json.notes);
@@ -330,6 +415,41 @@ $('again').onclick = () => {
   $('ui').style.display = 'block';
   setFiles([]);
   window.scrollTo(0, 0);
+};
+
+// Rating and review
+function paintStars() {
+  document.querySelectorAll('#stars button').forEach((b) => b.classList.toggle('on', Number(b.dataset.n) <= stars));
+}
+function showRate() {
+  stars = 0;
+  paintStars();
+  $('reviewText').value = '';
+  $('rateStatus').textContent = '';
+  $('rate').style.display = reviewed ? 'none' : 'block';
+}
+document.querySelectorAll('#stars button').forEach((b) => {
+  b.onclick = () => { stars = Number(b.dataset.n); paintStars(); };
+});
+$('skipReview').onclick = () => { $('rate').style.display = 'none'; };
+$('sendReview').onclick = async () => {
+  if (!stars) { $('rateStatus').textContent = 'Please tap a star first.'; return; }
+  $('sendReview').disabled = true;
+  $('rateStatus').textContent = '';
+  try {
+    const res = await fetch('/review', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-student-id': student.id },
+      body: JSON.stringify({ rating: stars, review: $('reviewText').value }),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Could not send your review.');
+    reviewed = true;
+    $('rate').innerHTML = '<h2>Thank you! 💙</h2><p>Your review helps us make SnapNotes better.</p>';
+  } catch (err) {
+    $('rateStatus').textContent = err.message;
+  }
+  $('sendReview').disabled = false;
 };
 
 start();
