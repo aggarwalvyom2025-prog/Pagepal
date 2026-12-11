@@ -169,7 +169,7 @@ app.post('/notes', requireStudent, upload.array('pages', 10), async (req, res) =
       inline_data: { mime_type: f.mimetype, data: f.buffer.toString('base64') },
     }));
     parts.push({
-      text: `These are pages from a textbook chapter. The student is in ${req.student.standard}. Write clear study notes in Markdown at that level: a title (one # heading), then sections with ## headings, bullet points, and bold key terms. Use only what is on the pages. Write all numbers, units and formulas in plain text (for example: 1 cm = 100 km, x² + y² = r²). Never use LaTeX, never use dollar signs ($) for maths, and never use backslash commands like \\text.`,
+      text: `These are pages from a textbook chapter. The student is in ${req.student.standard}. Write clear study notes in Markdown at that level: a title (one # heading), then sections with ## headings, bullet points, and bold key terms. Use only what is on the pages. First look at which language the textbook pages are written in, whatever it is (Hindi, English, Sanskrit, Punjabi, Urdu, Tamil, French, Spanish, or any other). Write the whole notes, including the title and headings, in that same language and its own script. If the pages mix languages, use the main language of the chapter. Write all numbers, units and formulas in plain text (for example: 1 cm = 100 km, x² + y² = r²). Never use LaTeX, never use dollar signs ($) for maths, and never use backslash commands like \\text.`,
     });
 
     const result = await askGemini(parts);
