@@ -4,15 +4,18 @@ const multer = require('multer');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { OAuth2Client } = require('google-auth-library');
 
 const app = express();
 const upload = multer({ storage: multer.memoryStorage() });
 const KEY = process.env.GEMINI_API_KEY;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
+const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID;
+const googleClient = new OAuth2Client(GOOGLE_CLIENT_ID);
 const BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// ---------- Registration storage (a simple file, no database needed) ----------
+// ---------- Student storage (a simple file, no database needed) ----------
 const FILE = path.join(__dirname, 'registrations.json');
 const STANDARDS = [
   'Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5', 'Class 6',
@@ -25,46 +28,95 @@ function load() {
 function save(list) {
   fs.writeFileSync(FILE, JSON.stringify(list, null, 2));
 }
+// Change one student's record and save it
+function update(id, change) {
+  const list = load();
+  const s = list.find((x) => x.id === id);
+  if (s) { change(s); save(list); }
+}
 const clean = (s, max) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, max);
 
+// Only students who signed in with a verified Google account get through
 function requireStudent(req, res, next) {
   const id = req.get('x-student-id');
   const student = load().find((s) => s.id === id);
-  if (!student) return res.status(401).json({ error: 'Please register first.' });
+  if (!student || !student.googleId) return res.status(401).json({ error: 'Please sign in with Google first.' });
   req.student = student;
   next();
 }
+const needsProfile = (s) => !s.standard || !s.school;
 
 app.use(express.static('public'));
 
-// Register a student
-app.post('/register', express.json(), (req, res) => {
-  const name = clean(req.body.name, 60);
-  const school = clean(req.body.school, 100);
-  const email = clean(req.body.email, 100).toLowerCase();
-  const standard = String(req.body.standard || '');
-  if (name.length < 2 || school.length < 2 || !STANDARDS.includes(standard)) {
-    return res.status(400).json({ error: 'Please fill in your name, standard and school.' });
-  }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
-    return res.status(400).json({ error: 'Please enter a valid email address.' });
-  }
-  const list = load();
-  let student = list.find((s) => s.email === email);
-  if (student) {
-    Object.assign(student, { name, standard, school }); // same email = same student
-  } else {
-    student = { id: crypto.randomUUID(), name, email, standard, school, registered: new Date().toISOString() };
-    list.push(student);
-  }
-  save(list);
-  console.log(`Registration: ${name}, ${email}, ${standard}, ${school}`);
-  res.json({ id: student.id, name: student.name });
+// The website asks for the Google Client ID here (it is public, not a secret)
+app.get('/config', (req, res) => {
+  res.json({ googleClientId: GOOGLE_CLIENT_ID || '' });
 });
 
-// Check that a saved registration is still valid
+// Sign in with Google: Google proves the email is real, then we find or create the student
+app.post('/auth/google', express.json(), async (req, res) => {
+  if (!GOOGLE_CLIENT_ID) return res.status(500).json({ error: 'Google sign-in is not set up yet.' });
+  try {
+    const ticket = await googleClient.verifyIdToken({
+      idToken: String(req.body.credential || ''),
+      audience: GOOGLE_CLIENT_ID,
+    });
+    const p = ticket.getPayload();
+    if (!p || !p.email || !p.email_verified) {
+      return res.status(401).json({ error: 'Your Google email is not verified.' });
+    }
+    const email = p.email.toLowerCase();
+    const name = clean(p.name || email.split('@')[0], 60);
+    const now = new Date().toISOString();
+    const list = load();
+    // Same Google account or same email = same student (works on any phone or computer)
+    let student = list.find((s) => s.googleId === p.sub) || list.find((s) => s.email === email);
+    if (student) {
+      Object.assign(student, { googleId: p.sub, email, name, lastSeen: now });
+    } else {
+      student = {
+        id: crypto.randomUUID(), googleId: p.sub, name, email,
+        standard: '', school: '', registered: now, lastSeen: now, notesCount: 0,
+      };
+      list.push(student);
+    }
+    save(list);
+    console.log(`Sign-in: ${name}, ${email}`);
+    res.json({ id: student.id, name: student.name, needsProfile: needsProfile(student) });
+  } catch (err) {
+    console.error('Google sign-in failed:', err.message);
+    res.status(401).json({ error: 'Google sign-in failed. Please try again.' });
+  }
+});
+
+// Save the student's standard and school (asked once, after the first sign-in)
+app.post('/profile', express.json(), requireStudent, (req, res) => {
+  const school = clean(req.body.school, 100);
+  const standard = String(req.body.standard || '');
+  if (school.length < 2 || !STANDARDS.includes(standard)) {
+    return res.status(400).json({ error: 'Please choose your standard and enter your school.' });
+  }
+  update(req.student.id, (s) => Object.assign(s, { standard, school }));
+  console.log(`Profile: ${req.student.name}, ${standard}, ${school}`);
+  res.json({ ok: true });
+});
+
+// Check that a saved sign-in is still valid
 app.get('/me', requireStudent, (req, res) => {
-  res.json({ name: req.student.name, standard: req.student.standard, school: req.student.school });
+  const s = req.student;
+  res.json({ name: s.name, standard: s.standard, school: s.school, needsProfile: needsProfile(s), hasReviewed: !!s.rating });
+});
+
+// Star rating (1 to 5) and an optional written review, saved with the student
+app.post('/review', express.json(), requireStudent, (req, res) => {
+  const rating = Number(req.body.rating);
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+    return res.status(400).json({ error: 'Please choose 1 to 5 stars.' });
+  }
+  const review = clean(req.body.review, 500);
+  update(req.student.id, (s) => Object.assign(s, { rating, review, reviewedAt: new Date().toISOString() }));
+  console.log(`Review from ${req.student.name}: ${rating} stars`);
+  res.json({ ok: true });
 });
 
 // ---------- Admin pages (only you): /admin?key=YOUR_PASSWORD ----------
@@ -80,23 +132,31 @@ const csvCell = (v) => {
   if (/^[=+\-@]/.test(s)) s = "'" + s; // stops spreadsheet formulas
   return '"' + s.replace(/"/g, '""') + '"';
 };
+const when = (d) => (d ? new Date(d).toLocaleString() : '');
 
 app.get('/admin', (req, res) => {
   if (!isAdmin(req)) return res.status(403).send('Access denied. Add ADMIN_PASSWORD to .env, then open /admin?key=YOUR_PASSWORD');
   const list = load();
+  const rated = list.filter((s) => s.rating);
+  const avg = rated.length ? (rated.reduce((t, s) => t + s.rating, 0) / rated.length).toFixed(1) : '-';
   const rows = list.map((s, i) =>
-    `<tr><td>${i + 1}</td><td>${esc(s.name)}</td><td>${esc(s.email || '')}</td><td>${esc(s.standard)}</td><td>${esc(s.school)}</td><td>${esc(new Date(s.registered).toLocaleString())}</td></tr>`).join('');
+    `<tr><td>${i + 1}</td><td>${esc(s.name)}</td><td>${esc(s.email || '')}</td><td>${esc(s.standard || '')}</td><td>${esc(s.school || '')}</td><td>${esc(when(s.registered))}</td><td>${esc(when(s.lastSeen))}</td><td>${esc(s.notesCount || 0)}</td><td>${s.rating ? '★'.repeat(s.rating) + ' (' + s.rating + ')' : ''}</td><td>${esc(s.review || '')}</td></tr>`).join('');
   res.send(`<!DOCTYPE html><meta charset="UTF-8"><title>Registrations</title>
-  <style>body{font-family:Arial;margin:24px}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:8px 12px;text-align:left}th{background:#2b59ff;color:#fff}</style>
+  <style>body{font-family:Arial;margin:24px}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:8px 12px;text-align:left;vertical-align:top}th{background:#2b59ff;color:#fff}</style>
   <h1>Registered students (${list.length})</h1>
+  <p>Average rating: <b>${avg}</b> from ${rated.length} review(s)</p>
   <p><a href="/admin.csv?key=${encodeURIComponent(req.query.key)}">Download as CSV (opens in Excel)</a></p>
-  <table><tr><th>#</th><th>Name</th><th>Email</th><th>Standard</th><th>School</th><th>Registered</th></tr>${rows}</table>`);
+  <table><tr><th>#</th><th>Name</th><th>Email</th><th>Standard</th><th>School</th><th>Registered</th><th>Last used</th><th>Notes made</th><th>Rating</th><th>Review</th></tr>${rows}</table>`);
 });
 
 app.get('/admin.csv', (req, res) => {
   if (!isAdmin(req)) return res.status(403).send('Access denied.');
-  const lines = [['Name', 'Email', 'Standard', 'School', 'Registered'].map(csvCell).join(',')];
-  load().forEach((s) => lines.push([s.name, s.email || '', s.standard, s.school, s.registered].map(csvCell).join(',')));
+  const head = ['Name', 'Email', 'Standard', 'School', 'Registered', 'Last used', 'Notes made', 'Rating', 'Review'];
+  const lines = [head.map(csvCell).join(',')];
+  load().forEach((s) => lines.push([
+    s.name, s.email || '', s.standard || '', s.school || '', s.registered || '', s.lastSeen || '',
+    s.notesCount || 0, s.rating || '', s.review || '',
+  ].map(csvCell).join(',')));
   res.set('Content-Type', 'text/csv; charset=utf-8');
   res.set('Content-Disposition', 'attachment; filename="registrations.csv"');
   res.send('\ufeff' + lines.join('\r\n'));
@@ -160,6 +220,9 @@ async function askGemini(parts) {
 
 app.post('/notes', requireStudent, upload.array('pages', 10), async (req, res) => {
   try {
+    if (needsProfile(req.student)) {
+      return res.status(403).json({ error: 'Please choose your standard and school first.' });
+    }
     if (!req.files || !req.files.length) {
       return res.status(400).json({ error: 'Choose at least one photo first.' });
     }
@@ -180,6 +243,7 @@ app.post('/notes', requireStudent, upload.array('pages', 10), async (req, res) =
     }
 
     const notes = result.data.candidates[0].content.parts.map((p) => p.text || '').join('\n');
+    update(req.student.id, (s) => { s.notesCount = (s.notesCount || 0) + 1; s.lastSeen = new Date().toISOString(); });
     res.json({ notes });
   } catch (err) {
     console.error(err);
