@@ -4,6 +4,12 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SnapNotes – Snap your chapter, get instant notes</title>
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#2b59ff">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="SnapNotes">
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700;800&family=Source+Serif+4:wght@400;600&display=swap" rel="stylesheet">
 <style>
 :root{--ink:#14213d;--paper:#f3f6ff;--line:#dbe2f3;--muted:#5b6785;--blue:#2b59ff}
@@ -451,6 +457,11 @@ $('sendReview').onclick = async () => {
   }
   $('sendReview').disabled = false;
 };
+
+// Lets phones install SnapNotes as an app
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
 
 start();
 </script>
