@@ -80,6 +80,10 @@ footer{text-align:center;color:var(--muted);padding:20px}
     <section class="hero">
       <h1>Snap your chapter.<br>Get instant notes.</h1>
       <p>Upload photos of your textbook pages and get colourful study notes in under a minute.</p>
+      <button id="installBtn" style="display:none">Install the app</button>
+      <div id="installHelp" style="display:none;margin:14px auto 0;max-width:30em;padding:12px 16px;background:#fff;border:1px solid var(--line);border-radius:12px;text-align:left">
+        <span id="installMsg"></span> <button class="link" id="installClose">Got it</button>
+      </div>
     </section>
 
     <div class="steps">
@@ -457,6 +461,34 @@ $('sendReview').onclick = async () => {
   }
   $('sendReview').disabled = false;
 };
+
+// Install button (Android and computers show the browser's install box; iPhone shows steps)
+let installEvent = null;
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+function showInstallButton() { $('installBtn').style.display = isStandalone() ? 'none' : 'inline-block'; }
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; showInstallButton(); });
+window.addEventListener('appinstalled', () => {
+  installEvent = null;
+  $('installBtn').style.display = 'none';
+  $('installHelp').style.display = 'none';
+});
+$('installBtn').onclick = async () => {
+  if (installEvent) {
+    installEvent.prompt();
+    await installEvent.userChoice;
+    installEvent = null;
+    return;
+  }
+  let msg;
+  if (isIOS) msg = 'On iPhone: open this page in Safari, tap the Share button (the square with an arrow), then tap "Add to Home Screen".';
+  else if (/android/i.test(navigator.userAgent)) msg = 'On Android: open this page in Chrome, tap the three dots at the top right, then tap "Install app" or "Add to Home screen".';
+  else msg = 'On a computer: click the install icon at the right end of the address bar in Chrome or Edge, or open the three-dot menu and choose "Install SnapNotes".';
+  $('installMsg').textContent = msg;
+  $('installHelp').style.display = 'block';
+};
+$('installClose').onclick = () => { $('installHelp').style.display = 'none'; };
+showInstallButton();
 
 // Lets phones install SnapNotes as an app
 if ('serviceWorker' in navigator) {
