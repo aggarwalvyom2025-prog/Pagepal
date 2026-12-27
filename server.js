@@ -4,47 +4,168 @@ const multer = require('multer');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { Pool } = require('pg');
 const { OAuth2Client } = require('google-auth-library');
 
 const app = express();
 const upload = multer({ storage: multer.memoryStorage() });
+const classworkUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 6 * 1024 * 1024, files: 10 } });
 const KEY = process.env.GEMINI_API_KEY;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID;
+const DATABASE_URL = process.env.DATABASE_URL;
 const googleClient = new OAuth2Client(GOOGLE_CLIENT_ID);
 const BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const CLASSWORK_KEEP_DAYS = 30; // older classwork is deleted automatically
 
-// ---------- Student storage (a simple file, no database needed) ----------
-const FILE = path.join(__dirname, 'registrations.json');
 const STANDARDS = [
   'Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5', 'Class 6',
   'Class 7', 'Class 8', 'Class 9', 'Class 10', 'Class 11', 'Class 12', 'College',
 ];
-
-function load() {
-  try { return JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch { return []; }
-}
-function save(list) {
-  fs.writeFileSync(FILE, JSON.stringify(list, null, 2));
-}
-// Change one student's record and save it
-function update(id, change) {
-  const list = load();
-  const s = list.find((x) => x.id === id);
-  if (s) { change(s); save(list); }
-}
 const clean = (s, max) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, max);
+// Today's date (YYYY-MM-DD) in India, plus or minus some days
+const indiaDate = (offsetDays = 0) =>
+  new Date(Date.now() + offsetDays * 86400000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+// Wraps async routes so a failure becomes a clean error message
+const ah = (fn) => (req, res, next) =>
+  Promise.resolve(fn(req, res, next)).catch((err) => {
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong. Please try again.' });
+  });
+
+// ---------- Storage: a Postgres database (Neon) if DATABASE_URL is set, otherwise local files ----------
+const pool = DATABASE_URL ? new Pool({ connectionString: DATABASE_URL, max: 5 }) : null;
+const FILE = path.join(__dirname, 'registrations.json');
+const CW_FILE = path.join(__dirname, 'classwork.json');
+const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return []; } };
+const writeJson = (f, data) => fs.writeFileSync(f, JSON.stringify(data, null, 2));
+
+const store = pool ? {
+  async init() {
+    await pool.query('CREATE TABLE IF NOT EXISTS students (id text PRIMARY KEY, data jsonb NOT NULL)');
+    await pool.query(`CREATE TABLE IF NOT EXISTS classwork (
+      id serial PRIMARY KEY, work_date date NOT NULL, title text NOT NULL, note text NOT NULL DEFAULT '',
+      mime text NOT NULL, image bytea NOT NULL, created_at timestamptz NOT NULL DEFAULT now())`);
+    await pool.query('CREATE INDEX IF NOT EXISTS classwork_date_idx ON classwork (work_date)');
+  },
+  async getStudent(id) {
+    const r = await pool.query('SELECT data FROM students WHERE id = $1', [id]);
+    return r.rows[0] ? r.rows[0].data : null;
+  },
+  async findStudent(sub, email) {
+    const r = await pool.query(
+      `SELECT data FROM students WHERE data->>'googleId' = $1 OR data->>'email' = $2
+       ORDER BY (data->>'googleId' = $1) DESC LIMIT 1`, [sub, email]);
+    return r.rows[0] ? r.rows[0].data : null;
+  },
+  async saveStudent(s) {
+    await pool.query(
+      'INSERT INTO students (id, data) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data', [s.id, s]);
+  },
+  async allStudents() {
+    const r = await pool.query("SELECT data FROM students ORDER BY data->>'registered'");
+    return r.rows.map((x) => x.data);
+  },
+  async addClasswork({ date, title, note, mime, buffer }) {
+    const r = await pool.query(
+      'INSERT INTO classwork (work_date, title, note, mime, image) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+      [date, title, note, mime, buffer]);
+    return r.rows[0].id;
+  },
+  async classworkByDate(date) {
+    const r = await pool.query('SELECT id, title, note FROM classwork WHERE work_date = $1 ORDER BY id', [date]);
+    return r.rows;
+  },
+  async recentClasswork(limit) {
+    const r = await pool.query(
+      "SELECT id, to_char(work_date, 'YYYY-MM-DD') AS date, title, note FROM classwork ORDER BY work_date DESC, id DESC LIMIT $1", [limit]);
+    return r.rows;
+  },
+  async classworkImage(id) {
+    const r = await pool.query("SELECT mime, image, to_char(work_date, 'YYYY-MM-DD') AS date FROM classwork WHERE id = $1", [id]);
+    return r.rows[0] || null;
+  },
+  async deleteClasswork(id) { await pool.query('DELETE FROM classwork WHERE id = $1', [id]); },
+  async deleteOldClasswork(days) { await pool.query('DELETE FROM classwork WHERE work_date < $1', [indiaDate(-days)]); },
+} : {
+  async init() {},
+  async getStudent(id) { return readJson(FILE).find((s) => s.id === id) || null; },
+  async findStudent(sub, email) {
+    const l = readJson(FILE);
+    return l.find((s) => s.googleId === sub) || l.find((s) => s.email === email) || null;
+  },
+  async saveStudent(s) {
+    const l = readJson(FILE);
+    const i = l.findIndex((x) => x.id === s.id);
+    if (i >= 0) l[i] = s; else l.push(s);
+    writeJson(FILE, l);
+  },
+  async allStudents() { return readJson(FILE); },
+  async addClasswork({ date, title, note, mime, buffer }) {
+    const l = readJson(CW_FILE);
+    const id = l.reduce((m, x) => Math.max(m, x.id), 0) + 1;
+    l.push({ id, date, title, note, mime, image: buffer.toString('base64') });
+    writeJson(CW_FILE, l);
+    return id;
+  },
+  async classworkByDate(date) {
+    return readJson(CW_FILE).filter((x) => x.date === date).map(({ id, title, note }) => ({ id, title, note }));
+  },
+  async recentClasswork(limit) {
+    return readJson(CW_FILE).sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id).slice(0, limit)
+      .map(({ id, date, title, note }) => ({ id, date, title, note }));
+  },
+  async classworkImage(id) {
+    const x = readJson(CW_FILE).find((c) => c.id === id);
+    return x ? { mime: x.mime, image: Buffer.from(x.image, 'base64'), date: x.date } : null;
+  },
+  async deleteClasswork(id) { writeJson(CW_FILE, readJson(CW_FILE).filter((c) => c.id !== id)); },
+  async deleteOldClasswork(days) {
+    const cutoff = indiaDate(-days);
+    writeJson(CW_FILE, readJson(CW_FILE).filter((c) => c.date >= cutoff));
+  },
+};
+
+async function updateStudent(id, change) {
+  const s = await store.getStudent(id);
+  if (s) { change(s); await store.saveStudent(s); }
+  return s;
+}
+
+// ---------- School rules ----------
+const compact = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const isStFrancis = (school) => compact(school).includes('stfrancis');
+// Accepts: Sixth Pearl, 6th Pearl, 6 Pearl, VI Pearl, Class 6 Pearl, Pearl 6 ...
+const isSixthPearl = (text) => {
+  const c = compact(String(text || '').toLowerCase().replace(/\b(class|section|std|standard)\b/g, ''));
+  return /^(sixth|6th|6|vi)pearl$/.test(c) || /^pearl(sixth|6th|6|vi)$/.test(c);
+};
+// Only S.T Francis School Greater Noida, Sixth Pearl, can see classwork
+const hasClasswork = (s) => s.branch === 'greater-noida' && isSixthPearl(s.section);
+const needsProfile = (s) =>
+  !s.standard || !s.school ||
+  (isStFrancis(s.school) && !s.branch) ||
+  (s.branch === 'greater-noida' && !s.section);
+const branchName = (b) => (b === 'greater-noida' ? 'Greater Noida' : b === 'other' ? 'Other branch' : '');
 
 // Only students who signed in with a verified Google account get through
-function requireStudent(req, res, next) {
-  const id = req.get('x-student-id');
-  const student = load().find((s) => s.id === id);
-  if (!student || !student.googleId) return res.status(401).json({ error: 'Please sign in with Google first.' });
-  req.student = student;
+async function requireStudent(req, res, next) {
+  try {
+    const id = req.get('x-student-id');
+    const student = id ? await store.getStudent(String(id)) : null;
+    if (!student || !student.googleId) return res.status(401).json({ error: 'Please sign in with Google first.' });
+    req.student = student;
+    next();
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong. Please try again.' });
+  }
+}
+function requireClasswork(req, res, next) {
+  if (!hasClasswork(req.student)) return res.status(403).json({ error: "Today's classwork is not available for your account." });
   next();
 }
-const needsProfile = (s) => !s.standard || !s.school;
 
 app.use(express.static('public'));
 
@@ -54,78 +175,110 @@ app.get('/config', (req, res) => {
 });
 
 // Sign in with Google: Google proves the email is real, then we find or create the student
-app.post('/auth/google', express.json(), async (req, res) => {
+app.post('/auth/google', express.json(), ah(async (req, res) => {
   if (!GOOGLE_CLIENT_ID) return res.status(500).json({ error: 'Google sign-in is not set up yet.' });
+  let p;
   try {
     const ticket = await googleClient.verifyIdToken({
       idToken: String(req.body.credential || ''),
       audience: GOOGLE_CLIENT_ID,
     });
-    const p = ticket.getPayload();
-    if (!p || !p.email || !p.email_verified) {
-      return res.status(401).json({ error: 'Your Google email is not verified.' });
-    }
-    const email = p.email.toLowerCase();
-    const name = clean(p.name || email.split('@')[0], 60);
-    const now = new Date().toISOString();
-    const list = load();
-    // Same Google account or same email = same student (works on any phone or computer)
-    let student = list.find((s) => s.googleId === p.sub) || list.find((s) => s.email === email);
-    if (student) {
-      Object.assign(student, { googleId: p.sub, email, name, lastSeen: now });
-    } else {
-      student = {
-        id: crypto.randomUUID(), googleId: p.sub, name, email,
-        standard: '', school: '', registered: now, lastSeen: now, notesCount: 0,
-      };
-      list.push(student);
-    }
-    save(list);
-    console.log(`Sign-in: ${name}, ${email}`);
-    res.json({ id: student.id, name: student.name, needsProfile: needsProfile(student) });
+    p = ticket.getPayload();
   } catch (err) {
     console.error('Google sign-in failed:', err.message);
-    res.status(401).json({ error: 'Google sign-in failed. Please try again.' });
+    return res.status(401).json({ error: 'Google sign-in failed. Please try again.' });
   }
-});
+  if (!p || !p.email || !p.email_verified) {
+    return res.status(401).json({ error: 'Your Google email is not verified.' });
+  }
+  const email = p.email.toLowerCase();
+  const name = clean(p.name || email.split('@')[0], 60);
+  const now = new Date().toISOString();
+  // Same Google account or same email = same student (works on any phone or computer)
+  let student = await store.findStudent(p.sub, email);
+  if (student) {
+    Object.assign(student, { googleId: p.sub, email, name, lastSeen: now });
+  } else {
+    student = {
+      id: crypto.randomUUID(), googleId: p.sub, name, email,
+      standard: '', school: '', branch: '', section: '', registered: now, lastSeen: now, notesCount: 0,
+    };
+  }
+  await store.saveStudent(student);
+  console.log(`Sign-in: ${name}, ${email}`);
+  res.json({ id: student.id, name: student.name, needsProfile: needsProfile(student) });
+}));
 
-// Save the student's standard and school (asked once, after the first sign-in)
-app.post('/profile', express.json(), requireStudent, (req, res) => {
+// Save the student's class and school (asked once, after the first sign-in)
+app.post('/profile', express.json(), requireStudent, ah(async (req, res) => {
   const school = clean(req.body.school, 100);
   const standard = String(req.body.standard || '');
   if (school.length < 2 || !STANDARDS.includes(standard)) {
-    return res.status(400).json({ error: 'Please choose your standard and enter your school.' });
+    return res.status(400).json({ error: 'Please choose your class and enter your school.' });
   }
-  update(req.student.id, (s) => Object.assign(s, { standard, school }));
-  console.log(`Profile: ${req.student.name}, ${standard}, ${school}`);
+  let branch = '', section = '';
+  if (isStFrancis(school)) {
+    branch = String(req.body.branch || '');
+    if (!['greater-noida', 'other'].includes(branch)) {
+      return res.status(400).json({ error: 'Please choose your S.T Francis School branch.' });
+    }
+    if (branch === 'greater-noida') {
+      section = clean(req.body.section, 30);
+      if (section.length < 2) {
+        return res.status(400).json({ error: 'Please type your class with section, for example Sixth Pearl.' });
+      }
+    }
+  }
+  await updateStudent(req.student.id, (s) => Object.assign(s, { standard, school, branch, section }));
+  console.log(`Profile: ${req.student.name}, ${standard}, ${school}, ${branch} ${section}`);
   res.json({ ok: true });
-});
+}));
 
 // Check that a saved sign-in is still valid
 app.get('/me', requireStudent, (req, res) => {
   const s = req.student;
-  res.json({ name: s.name, standard: s.standard, school: s.school, needsProfile: needsProfile(s), hasReviewed: !!s.rating });
+  res.json({
+    name: s.name, standard: s.standard || '', school: s.school || '', branch: s.branch || '', section: s.section || '',
+    needsProfile: needsProfile(s), hasReviewed: !!s.rating, classwork: hasClasswork(s),
+  });
 });
 
 // Star rating (1 to 5) and an optional written review, saved with the student
-app.post('/review', express.json(), requireStudent, (req, res) => {
+app.post('/review', express.json(), requireStudent, ah(async (req, res) => {
   const rating = Number(req.body.rating);
   if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
     return res.status(400).json({ error: 'Please choose 1 to 5 stars.' });
   }
   const review = clean(req.body.review, 500);
-  update(req.student.id, (s) => Object.assign(s, { rating, review, reviewedAt: new Date().toISOString() }));
+  await updateStudent(req.student.id, (s) => Object.assign(s, { rating, review, reviewedAt: new Date().toISOString() }));
   console.log(`Review from ${req.student.name}: ${rating} stars`);
   res.json({ ok: true });
-});
+}));
+
+// ---------- Today's classwork (only S.T Francis Greater Noida, Sixth Pearl) ----------
+app.get('/classwork/today', requireStudent, requireClasswork, ah(async (req, res) => {
+  const date = indiaDate();
+  res.set('Cache-Control', 'no-store');
+  res.json({ date, items: await store.classworkByDate(date) });
+}));
+
+app.get('/classwork/image/:id', requireStudent, requireClasswork, ah(async (req, res) => {
+  const id = Number(req.params.id);
+  const img = Number.isInteger(id) ? await store.classworkImage(id) : null;
+  if (!img || img.date !== indiaDate()) return res.status(404).json({ error: 'Not found.' });
+  res.set({ 'Content-Type': img.mime, 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' });
+  res.send(img.image);
+}));
 
 // ---------- Admin pages (only you): /admin?key=YOUR_PASSWORD ----------
 function isAdmin(req) {
   if (!ADMIN_PASSWORD) return false;
-  const a = crypto.createHash('sha256').update(String(req.query.key || '')).digest();
+  const given = String(req.get('x-admin-key') || req.query.key || '');
+  const a = crypto.createHash('sha256').update(given).digest();
   const b = crypto.createHash('sha256').update(ADMIN_PASSWORD).digest();
   return crypto.timingSafeEqual(a, b);
 }
+const denyAdmin = (req, res, next) => (isAdmin(req) ? next() : res.status(403).json({ error: 'Access denied.' }));
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const csvCell = (v) => {
   let s = String(v);
@@ -134,33 +287,162 @@ const csvCell = (v) => {
 };
 const when = (d) => (d ? new Date(d).toLocaleString() : '');
 
-app.get('/admin', (req, res) => {
+app.get('/admin', ah(async (req, res) => {
   if (!isAdmin(req)) return res.status(403).send('Access denied. Add ADMIN_PASSWORD to .env, then open /admin?key=YOUR_PASSWORD');
-  const list = load();
+  const list = await store.allStudents();
   const rated = list.filter((s) => s.rating);
   const avg = rated.length ? (rated.reduce((t, s) => t + s.rating, 0) / rated.length).toFixed(1) : '-';
   const rows = list.map((s, i) =>
-    `<tr><td>${i + 1}</td><td>${esc(s.name)}</td><td>${esc(s.email || '')}</td><td>${esc(s.standard || '')}</td><td>${esc(s.school || '')}</td><td>${esc(when(s.registered))}</td><td>${esc(when(s.lastSeen))}</td><td>${esc(s.notesCount || 0)}</td><td>${s.rating ? '★'.repeat(s.rating) + ' (' + s.rating + ')' : ''}</td><td>${esc(s.review || '')}</td></tr>`).join('');
+    `<tr><td>${i + 1}</td><td>${esc(s.name)}</td><td>${esc(s.email || '')}</td><td>${esc(s.standard || '')}</td><td>${esc(s.school || '')}</td><td>${esc(branchName(s.branch))}</td><td>${esc(s.section || '')}</td><td>${esc(when(s.registered))}</td><td>${esc(when(s.lastSeen))}</td><td>${esc(s.notesCount || 0)}</td><td>${s.rating ? '★'.repeat(s.rating) + ' (' + s.rating + ')' : ''}</td><td>${esc(s.review || '')}</td></tr>`).join('');
+  const k = encodeURIComponent(req.query.key || '');
   res.send(`<!DOCTYPE html><meta charset="UTF-8"><title>Registrations</title>
   <style>body{font-family:Arial;margin:24px}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:8px 12px;text-align:left;vertical-align:top}th{background:#2b59ff;color:#fff}</style>
   <h1>Registered students (${list.length})</h1>
   <p>Average rating: <b>${avg}</b> from ${rated.length} review(s)</p>
-  <p><a href="/admin.csv?key=${encodeURIComponent(req.query.key)}">Download as CSV (opens in Excel)</a></p>
-  <table><tr><th>#</th><th>Name</th><th>Email</th><th>Standard</th><th>School</th><th>Registered</th><th>Last used</th><th>Notes made</th><th>Rating</th><th>Review</th></tr>${rows}</table>`);
-});
+  <p><a href="/admin/classwork?key=${k}"><b>Post today's classwork</b></a> &nbsp;|&nbsp; <a href="/admin.csv?key=${k}">Download as CSV (opens in Excel)</a></p>
+  <table><tr><th>#</th><th>Name</th><th>Email</th><th>Class</th><th>School</th><th>Branch</th><th>Class and section</th><th>Registered</th><th>Last used</th><th>Notes made</th><th>Rating</th><th>Review</th></tr>${rows}</table>`);
+}));
 
-app.get('/admin.csv', (req, res) => {
+app.get('/admin.csv', ah(async (req, res) => {
   if (!isAdmin(req)) return res.status(403).send('Access denied.');
-  const head = ['Name', 'Email', 'Standard', 'School', 'Registered', 'Last used', 'Notes made', 'Rating', 'Review'];
+  const head = ['Name', 'Email', 'Class', 'School', 'Branch', 'Class and section', 'Registered', 'Last used', 'Notes made', 'Rating', 'Review'];
   const lines = [head.map(csvCell).join(',')];
-  load().forEach((s) => lines.push([
-    s.name, s.email || '', s.standard || '', s.school || '', s.registered || '', s.lastSeen || '',
-    s.notesCount || 0, s.rating || '', s.review || '',
+  (await store.allStudents()).forEach((s) => lines.push([
+    s.name, s.email || '', s.standard || '', s.school || '', branchName(s.branch), s.section || '',
+    s.registered || '', s.lastSeen || '', s.notesCount || 0, s.rating || '', s.review || '',
   ].map(csvCell).join(',')));
   res.set('Content-Type', 'text/csv; charset=utf-8');
   res.set('Content-Disposition', 'attachment; filename="registrations.csv"');
   res.send('\ufeff' + lines.join('\r\n'));
+}));
+
+// ---------- Admin: post classwork photos ----------
+const CLASSWORK_ADMIN_HTML = `<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Post classwork</title>
+<style>
+body{font-family:Arial,sans-serif;margin:0;background:#f3f6ff;color:#14213d}
+header{background:#2b59ff;color:#fff;padding:14px 20px;font-weight:700;font-size:1.2rem}
+main{max-width:760px;margin:0 auto;padding:16px}
+.card{background:#fff;border:1px solid #dbe2f3;border-radius:14px;padding:18px;margin-top:16px}
+label{display:block;margin-top:12px;font-weight:700}
+input,textarea{width:100%;padding:10px;margin-top:6px;border:2px solid #dbe2f3;border-radius:8px;font:inherit;box-sizing:border-box}
+button{background:#2b59ff;color:#fff;border:0;border-radius:8px;padding:12px 18px;font:inherit;font-weight:700;cursor:pointer;margin-top:14px}
+button.del{background:#c92a2a;margin:0;padding:6px 12px}
+button:disabled{opacity:.6}
+.item{display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-top:1px solid #eef1fa}
+.item img{width:90px;height:90px;object-fit:cover;border-radius:8px;border:1px solid #dbe2f3}
+.today{background:#1f7a45;color:#fff;border-radius:99px;padding:2px 10px;font-size:.8rem;margin-left:6px}
+.msg{margin-top:10px;font-weight:700}
+</style></head><body>
+<header>SnapNotes - post classwork (Sixth Pearl)</header>
+<main>
+<div class="card">
+<h2 style="margin-top:0">Add classwork</h2>
+<label for="d">Date</label><input type="date" id="d">
+<label for="t">Subject or title (for example: Maths)</label><input type="text" id="t" maxlength="60">
+<label for="n">Note (optional)</label><textarea id="n" rows="2" maxlength="300"></textarea>
+<label for="p">Photos (up to 10)</label><input type="file" id="p" accept="image/*" multiple>
+<button id="go">Post classwork</button>
+<p class="msg" id="msg"></p>
+</div>
+<div class="card"><h2 style="margin-top:0">Recent classwork</h2><div id="list">Loading...</div></div>
+</main>
+<script>
+var KEY = new URLSearchParams(location.search).get('key') || '';
+function $(id){ return document.getElementById(id); }
+function shrink(file){
+  return new Promise(function(resolve){
+    var img = new Image(); var url = URL.createObjectURL(file);
+    img.onload = function(){
+      var s = Math.min(1, 1600 / Math.max(img.width, img.height));
+      var c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      c.toBlob(function(b){ URL.revokeObjectURL(url); resolve(b || file); }, 'image/jpeg', 0.78);
+    };
+    img.onerror = function(){ URL.revokeObjectURL(url); resolve(file); };
+    img.src = url;
+  });
+}
+function render(j){
+  var box = $('list'); box.textContent = '';
+  if (!j.items.length) { box.textContent = 'Nothing posted yet.'; return; }
+  j.items.forEach(function(it){
+    var row = document.createElement('div'); row.className = 'item';
+    var img = document.createElement('img'); img.src = '/admin/classwork/image/' + it.id + '?key=' + encodeURIComponent(KEY);
+    var info = document.createElement('div'); info.style.flex = '1';
+    var h = document.createElement('div'); h.style.fontWeight = '700'; h.textContent = it.date + ' - ' + it.title;
+    if (it.date === j.today) { var tg = document.createElement('span'); tg.className = 'today'; tg.textContent = 'Today'; h.appendChild(tg); }
+    var nt = document.createElement('div'); nt.textContent = it.note || '';
+    info.appendChild(h); info.appendChild(nt);
+    var del = document.createElement('button'); del.className = 'del'; del.textContent = 'Delete';
+    del.onclick = function(){
+      if (!confirm('Delete this photo?')) return;
+      fetch('/admin/classwork/delete/' + it.id, { method: 'POST', headers: { 'x-admin-key': KEY } }).then(load);
+    };
+    row.appendChild(img); row.appendChild(info); row.appendChild(del); box.appendChild(row);
+  });
+}
+function load(){
+  fetch('/admin/classwork/list', { headers: { 'x-admin-key': KEY } }).then(function(r){ return r.json(); }).then(function(j){
+    if (!j.items) { $('list').textContent = j.error || 'Could not load.'; return; }
+    if (!$('d').value) $('d').value = j.today;
+    render(j);
+  });
+}
+$('go').onclick = async function(){
+  var files = $('p').files; var title = $('t').value.trim();
+  if (!title) { $('msg').textContent = 'Please type a subject or title.'; return; }
+  if (!files.length) { $('msg').textContent = 'Please choose at least one photo.'; return; }
+  $('go').disabled = true; $('msg').textContent = 'Uploading...';
+  try {
+    var fd = new FormData(); fd.append('date', $('d').value); fd.append('title', title); fd.append('note', $('n').value);
+    for (var i = 0; i < files.length; i++) { var b = await shrink(files[i]); fd.append('photos', b, 'photo' + (i + 1) + '.jpg'); }
+    var r = await fetch('/admin/classwork', { method: 'POST', headers: { 'x-admin-key': KEY }, body: fd });
+    var j = await r.json(); if (!r.ok) throw new Error(j.error || 'Upload failed.');
+    $('msg').textContent = 'Posted ' + j.added + ' photo(s).'; $('p').value = ''; $('t').value = ''; $('n').value = ''; load();
+  } catch (e) { $('msg').textContent = e.message; }
+  $('go').disabled = false;
+};
+load();
+</script></body></html>`;
+
+app.get('/admin/classwork', (req, res) => {
+  if (!isAdmin(req)) return res.status(403).send('Access denied.');
+  res.send(CLASSWORK_ADMIN_HTML);
 });
+app.get('/admin/classwork/list', denyAdmin, ah(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ today: indiaDate(), items: await store.recentClasswork(60) });
+}));
+app.get('/admin/classwork/image/:id', denyAdmin, ah(async (req, res) => {
+  const id = Number(req.params.id);
+  const img = Number.isInteger(id) ? await store.classworkImage(id) : null;
+  if (!img) return res.status(404).json({ error: 'Not found.' });
+  res.set({ 'Content-Type': img.mime, 'Cache-Control': 'private, max-age=600', 'X-Content-Type-Options': 'nosniff' });
+  res.send(img.image);
+}));
+app.post('/admin/classwork', denyAdmin, classworkUpload.array('photos', 10), ah(async (req, res) => {
+  const files = req.files || [];
+  if (!files.length) return res.status(400).json({ error: 'Please choose at least one photo.' });
+  const title = clean(req.body.title, 60);
+  if (!title) return res.status(400).json({ error: 'Please type a subject or title.' });
+  const note = clean(req.body.note, 300);
+  const given = String(req.body.date || '');
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(given) && !Number.isNaN(Date.parse(given)) ? given : indiaDate();
+  const okTypes = ['image/jpeg', 'image/png', 'image/webp'];
+  if (files.some((f) => !okTypes.includes(f.mimetype))) {
+    return res.status(400).json({ error: 'Only JPG, PNG or WebP photos are allowed.' });
+  }
+  for (const f of files) await store.addClasswork({ date, title, note, mime: f.mimetype, buffer: f.buffer });
+  console.log(`Classwork posted: ${files.length} photo(s), ${title}, ${date}`);
+  res.json({ added: files.length });
+}));
+app.post('/admin/classwork/delete/:id', denyAdmin, ah(async (req, res) => {
+  const id = Number(req.params.id);
+  if (Number.isInteger(id)) await store.deleteClasswork(id);
+  res.json({ ok: true });
+}));
 
 // ---------- Notes (Gemini) ----------
 async function listModels() {
@@ -221,7 +503,7 @@ async function askGemini(parts) {
 app.post('/notes', requireStudent, upload.array('pages', 10), async (req, res) => {
   try {
     if (needsProfile(req.student)) {
-      return res.status(403).json({ error: 'Please choose your standard and school first.' });
+      return res.status(403).json({ error: 'Please choose your class and school first.' });
     }
     if (!req.files || !req.files.length) {
       return res.status(400).json({ error: 'Choose at least one photo first.' });
@@ -232,7 +514,7 @@ app.post('/notes', requireStudent, upload.array('pages', 10), async (req, res) =
       inline_data: { mime_type: f.mimetype, data: f.buffer.toString('base64') },
     }));
     parts.push({
-      text: `These are pages from a textbook chapter. The student is in ${req.student.standard}. Write clear study notes in Markdown at that level: a title (one # heading), then sections with ## headings, bullet points, and bold key terms. Use only what is on the pages. First look at which language the textbook pages are written in, whatever it is (Hindi, English, Sanskrit, Punjabi, Urdu, Tamil, French, Spanish, or any other). Write the whole notes, including the title and headings, in that same language  and its own script. If the pages mix languages, use the main language of the chapter. Write all numbers, units and formulas in plain text (for example: 1 cm = 100 km, x² + y² = r²). Never use LaTeX, never use dollar signs ($) for maths, and never use backslash commands like \\text, detect the language of the font, mostly English and according to the language of font make the notes.`,
+      text: `These are pages from a textbook chapter. The student is in ${req.student.standard}. Write clear study notes in Markdown at that level: a title (one # heading), then sections with ## headings, bullet points, and bold key terms. Use only what is on the pages. First look at which language the textbook pages are written in, whatever it is (Hindi, English, Sanskrit, Punjabi, Urdu, Tamil, French, Spanish, or any other). Write the whole notes, including the title and headings, in that same language and its own script. If the pages mix languages, use the main language of the chapter. Write all numbers, units and formulas in plain text (for example: 1 cm = 100 km, x² + y² = r²). Never use LaTeX, never use dollar signs ($) for maths, and never use backslash commands like \\text.`,
     });
 
     const result = await askGemini(parts);
@@ -243,7 +525,7 @@ app.post('/notes', requireStudent, upload.array('pages', 10), async (req, res) =
     }
 
     const notes = result.data.candidates[0].content.parts.map((p) => p.text || '').join('\n');
-    update(req.student.id, (s) => { s.notesCount = (s.notesCount || 0) + 1; s.lastSeen = new Date().toISOString(); });
+    await updateStudent(req.student.id, (s) => { s.notesCount = (s.notesCount || 0) + 1; s.lastSeen = new Date().toISOString(); });
     res.json({ notes });
   } catch (err) {
     console.error(err);
@@ -251,5 +533,20 @@ app.post('/notes', requireStudent, upload.array('pages', 10), async (req, res) =
   }
 });
 
+// Clean error messages instead of web pages
+app.use((err, req, res, next) => {
+  if (err && err.code === 'LIMIT_FILE_SIZE') return res.status(400).json({ error: 'One of the photos is too large.' });
+  console.error(err);
+  res.status(500).json({ error: 'Something went wrong. Please try again.' });
+});
+
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`SnapNotes running on port ${PORT}`));
+store.init().then(() => {
+  const tidy = () => store.deleteOldClasswork(CLASSWORK_KEEP_DAYS).catch(console.error);
+  tidy();
+  setInterval(tidy, 24 * 60 * 60 * 1000);
+  app.listen(PORT, () => console.log(`SnapNotes running on port ${PORT} (${pool ? 'database' : 'local file'} storage)`));
+}).catch((err) => {
+  console.error('Could not start. Check DATABASE_URL:', err.message);
+  process.exit(1);
+});
