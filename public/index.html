@@ -38,6 +38,13 @@ button.link{background:none;color:var(--blue);padding:0;margin:0 0 0 8px;text-de
 .stars button{background:none;color:#cbd3ea;border:0;margin:0;padding:0 2px;font-size:2.2rem;line-height:1.2;cursor:pointer}
 .stars button.on{color:#f5a623}
 .msg{min-height:1.5em;color:#c92a2a;margin:8px 0 0}
+.opt{display:flex;align-items:center;gap:10px;font-weight:600;margin-top:8px}
+.opt input{width:auto;margin:0;transform:scale(1.2)}
+button.alt{background:#c2410c}
+.cwitem{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
+.cwitem h3{margin:0 0 4px}
+.cwitem p{margin:4px 0}
+.cwitem img{display:block;width:100%;border-radius:12px;border:1px solid var(--line);margin-top:8px}
 .drop{display:block;margin-top:14px;padding:30px 16px;border:3px dashed var(--blue);border-radius:16px;text-align:center;cursor:pointer;background:#f3f6ff;font-weight:700}
 .drop.over{background:#2b59ff18}
 .drop small{display:block;color:var(--muted);font-weight:400}
@@ -105,9 +112,9 @@ footer{text-align:center;color:var(--muted);padding:20px}
       <h2>One last step</h2>
       <p id="profHello"></p>
       <form id="profForm">
-        <label for="standard">Standard</label>
+        <label for="standard">Class</label>
         <select id="standard" required>
-          <option value="">Choose your standard</option>
+          <option value="">Choose your class</option>
           <option>Class 1</option><option>Class 2</option><option>Class 3</option>
           <option>Class 4</option><option>Class 5</option><option>Class 6</option>
           <option>Class 7</option><option>Class 8</option><option>Class 9</option>
@@ -116,6 +123,15 @@ footer{text-align:center;color:var(--muted);padding:20px}
         </select>
         <label for="school">School name</label>
         <input type="text" id="school" maxlength="100" required>
+        <div id="branchBox" style="display:none">
+          <label>Which S.T Francis School?</label>
+          <label class="opt"><input type="radio" name="branch" value="greater-noida"> S.T Francis School Greater Noida</label>
+          <label class="opt"><input type="radio" name="branch" value="other"> Other branch of S.T Francis school</label>
+        </div>
+        <div id="sectionBox" style="display:none">
+          <label for="section">Your class with section</label>
+          <input type="text" id="section" maxlength="30" placeholder="For example: Sixth Pearl">
+        </div>
         <button type="submit" id="profBtn">Save and continue</button>
         <p class="msg" id="profStatus"></p>
       </form>
@@ -123,7 +139,8 @@ footer{text-align:center;color:var(--muted);padding:20px}
 
     <!-- Upload -->
     <div id="app" class="card" style="display:none">
-      <p style="margin-top:0"><strong id="hello"></strong> <button class="link" id="switch">Not you? Sign out</button></p>
+      <p style="margin-top:0"><strong id="hello"></strong> <button class="link" id="switch">Not you? Sign out</button> <button class="link" id="editProfile">Edit class and school</button></p>
+      <button id="classworkBtn" class="alt" style="display:none;margin-top:0">📚 See today's classwork</button>
       <label class="drop" id="drop">
         <input type="file" id="files" accept="image/*" multiple hidden>
         <span id="dropText">📷 Tap to choose photos or take one with your camera</span>
@@ -133,6 +150,15 @@ footer{text-align:center;color:var(--muted);padding:20px}
       <button id="go">✨ Make my notes</button>
       <div class="spin" id="spin"><i></i><span>Reading your pages... this can take up to a minute.</span></div>
       <p class="msg" id="status"></p>
+    </div>
+
+    <!-- Today's classwork -->
+    <div id="classwork" class="card" style="display:none">
+      <h2>Today's classwork</h2>
+      <p id="cwDate" style="margin-top:0;color:var(--muted)"></p>
+      <p id="cwStatus" style="color:var(--muted)"></p>
+      <div id="cwList"></div>
+      <button class="ghost" id="cwBack" style="margin-top:18px">← Back to notes</button>
     </div>
 
     <!-- Reviews -->
@@ -208,31 +234,34 @@ footer{text-align:center;color:var(--muted);padding:20px}
 const $ = (id) => document.getElementById(id);
 const KEY = 'notesnap_student';
 const COLORS = ['#2b59ff','#e4572e','#2f9e5b','#9c36b5','#d9480f','#0c8599','#d6336c','#5f3dc4'];
-let student = null, picked = [], reviewed = false, stars = 0, gReady = false;
+let student = null, me = null, picked = [], reviewed = false, stars = 0, gReady = false;
 try { student = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
 
+function hideAll() {
+  ['register', 'profile', 'app', 'classwork'].forEach((id) => { $(id).style.display = 'none'; });
+}
 function showSignIn(msg) {
+  hideAll();
   $('register').style.display = 'block';
-  $('profile').style.display = 'none';
-  $('app').style.display = 'none';
   $('regStatus').textContent = msg || '';
   setupGoogle();
 }
 function showProfile() {
-  $('register').style.display = 'none';
+  hideAll();
   $('profile').style.display = 'block';
-  $('app').style.display = 'none';
-  $('profHello').textContent = 'Welcome, ' + student.name + '! Tell us your standard and school so the notes match your level.';
+  $('profHello').textContent = 'Welcome, ' + student.name + '! Tell us your class and school so the notes match your level.';
+  fillProfile();
 }
 function showApp() {
-  $('register').style.display = 'none';
-  $('profile').style.display = 'none';
+  hideAll();
   $('app').style.display = 'block';
   $('hello').textContent = 'Hello, ' + student.name + '!';
+  $('classworkBtn').style.display = me && me.classwork ? 'inline-block' : 'none';
 }
 function forget() {
   localStorage.removeItem(KEY);
   student = null;
+  me = null;
   try { google.accounts.id.disableAutoSelect(); } catch (e) {}
 }
 
@@ -242,6 +271,7 @@ async function start() {
     const r = await fetch('/me', { headers: { 'x-student-id': student.id } });
     if (r.status === 401) { forget(); return showSignIn('Please sign in with Google.'); }
     const j = await r.json();
+    me = j;
     student.name = j.name;
     reviewed = !!j.hasReviewed;
     if (j.needsProfile) return showProfile();
@@ -292,21 +322,47 @@ async function onGoogle(resp) {
 }
 $('switch').onclick = () => { forget(); showSignIn(); };
 
-// One-time profile (standard and school)
+// Class and school (asked once). S.T Francis students also pick a branch and type their section.
+const compact = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const checkedBranch = () => { const r = document.querySelector('input[name=branch]:checked'); return r ? r.value : ''; };
+function updateBranchBoxes() {
+  const sf = compact($('school').value).includes('stfrancis');
+  $('branchBox').style.display = sf ? 'block' : 'none';
+  document.querySelectorAll('input[name=branch]').forEach((r) => { r.required = sf; });
+  const gn = sf && checkedBranch() === 'greater-noida';
+  $('sectionBox').style.display = gn ? 'block' : 'none';
+  $('section').required = gn;
+}
+function fillProfile() {
+  if (!me) return updateBranchBoxes();
+  if (me.standard) $('standard').value = me.standard;
+  $('school').value = me.school || '';
+  document.querySelectorAll('input[name=branch]').forEach((r) => { r.checked = r.value === me.branch; });
+  $('section').value = me.section || '';
+  updateBranchBoxes();
+}
+$('school').addEventListener('input', updateBranchBoxes);
+document.querySelectorAll('input[name=branch]').forEach((r) => r.addEventListener('change', updateBranchBoxes));
+$('editProfile').onclick = () => showProfile();
+
 $('profForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   $('profBtn').disabled = true;
   $('profStatus').textContent = '';
   try {
+    const sf = compact($('school').value).includes('stfrancis');
     const res = await fetch('/profile', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-student-id': student.id },
-      body: JSON.stringify({ standard: $('standard').value, school: $('school').value }),
+      body: JSON.stringify({
+        standard: $('standard').value, school: $('school').value,
+        branch: sf ? checkedBranch() : '', section: $('section').value,
+      }),
     });
     const json = await res.json();
     if (res.status === 401) { forget(); return showSignIn('Please sign in with Google.'); }
     if (!res.ok) throw new Error(json.error || 'Could not save.');
-    showApp();
+    await start();
   } catch (err) {
     $('profStatus').textContent = err.message;
   }
@@ -426,6 +482,56 @@ $('again').onclick = () => {
   setFiles([]);
   window.scrollTo(0, 0);
 };
+
+// Today's classwork
+let cwUrls = [];
+function leaveClasswork() {
+  cwUrls.forEach((u) => URL.revokeObjectURL(u));
+  cwUrls = [];
+  $('cwList').innerHTML = '';
+  showApp();
+}
+async function openClasswork() {
+  hideAll();
+  $('classwork').style.display = 'block';
+  $('cwList').innerHTML = '';
+  $('cwDate').textContent = '';
+  $('cwStatus').textContent = 'Loading...';
+  const headers = { 'x-student-id': student.id };
+  try {
+    const res = await fetch('/classwork/today', { headers });
+    if (res.status === 401) { forget(); return showSignIn('Please sign in with Google.'); }
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Could not load classwork.');
+    $('cwDate').textContent = new Date(json.date + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' });
+    if (!json.items.length) { $('cwStatus').textContent = 'No classwork has been posted for today yet. Please check again later.'; return; }
+    $('cwStatus').textContent = '';
+    json.items.forEach((item) => {
+      const box = document.createElement('div');
+      box.className = 'cwitem';
+      const h = document.createElement('h3');
+      h.textContent = item.title;
+      box.appendChild(h);
+      if (item.note) { const n = document.createElement('p'); n.textContent = item.note; box.appendChild(n); }
+      const link = document.createElement('a');
+      link.target = '_blank';
+      link.rel = 'noopener';
+      const img = document.createElement('img');
+      img.alt = item.title;
+      link.appendChild(img);
+      box.appendChild(link);
+      $('cwList').appendChild(box);
+      fetch('/classwork/image/' + item.id, { headers })
+        .then((r) => { if (!r.ok) throw new Error('x'); return r.blob(); })
+        .then((blob) => { const u = URL.createObjectURL(blob); cwUrls.push(u); img.src = u; link.href = u; })
+        .catch(() => { const p = document.createElement('p'); p.textContent = 'Could not load this photo.'; link.replaceWith(p); });
+    });
+  } catch (err) {
+    $('cwStatus').textContent = err.message;
+  }
+}
+$('classworkBtn').onclick = openClasswork;
+$('cwBack').onclick = leaveClasswork;
 
 // Rating and review
 function paintStars() {
