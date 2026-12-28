@@ -41,6 +41,26 @@ button.link{background:none;color:var(--blue);padding:0;margin:0 0 0 8px;text-de
 .opt{display:flex;align-items:center;gap:10px;font-weight:600;margin-top:8px}
 .opt input{width:auto;margin:0;transform:scale(1.2)}
 button.alt{background:#c2410c}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.chips button{margin:0;padding:8px 14px;font-size:.95rem}
+.bubble{padding:10px 14px;border-radius:14px;margin-top:10px;max-width:92%;overflow-wrap:anywhere}
+.bubble.me{background:#eaf0ff;margin-left:auto;border-bottom-right-radius:4px}
+.bubble.bot::before{content:'Harry';display:block;font:700 .8rem "Bricolage Grotesque",system-ui,sans-serif;color:var(--blue)}
+.bubble.bot{background:#f6f7fb;border:1px solid var(--line);border-bottom-left-radius:4px}
+.bubble p{margin:6px 0}
+.bubble ul,.bubble ol{margin:6px 0;padding-left:22px}
+.bubble button.link{margin:4px 0 0;font-size:.85rem;color:var(--muted)}
+.chat{display:flex;gap:8px;margin-top:14px}
+.chat input{margin:0;flex:1;width:auto}
+.chat button{margin:0}
+.qz{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
+.qz p{margin:0 0 8px;font-weight:700}
+.qopt{display:block;width:100%;text-align:left;background:#fff;color:var(--ink);border:2px solid var(--line);margin:6px 0 0;font-weight:600}
+.qopt:disabled{opacity:1;cursor:default}
+.qopt.right{background:#e6f6ec;border-color:#1f7a45}
+.qopt.wrong{background:#fdecec;border-color:#c92a2a}
+.qz .qex{display:none;margin:8px 0 0;font-weight:400;color:var(--muted)}
+.score{font-weight:800;font-size:1.2rem;margin-top:16px;font-family:"Bricolage Grotesque",system-ui,sans-serif}
 .cwitem{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
 .cwitem h3{margin:0 0 4px}
 .cwitem p{margin:4px 0}
@@ -77,7 +97,7 @@ footer{text-align:center;color:var(--muted);padding:20px}
 .dev .names{font:800 1.4rem "Bricolage Grotesque",system-ui,sans-serif}
 .dev a.mail{display:inline-block;margin-top:10px;background:#fff;color:var(--blue);font:700 1rem "Bricolage Grotesque",system-ui,sans-serif;padding:11px 20px;border-radius:10px;text-decoration:none;word-break:break-all}
 .dev a.mail:hover{filter:brightness(.95)}
-@media print{header,footer,#ui,#out .actions,#rate{display:none!important}.sec{break-inside:avoid}}
+@media print{header,footer,#ui,#out .actions,#rate,#helper{display:none!important}.sec{break-inside:avoid}}
 </style>
 </head>
 <body>
@@ -198,6 +218,25 @@ footer{text-align:center;color:var(--muted);padding:20px}
   <!-- Notes -->
   <div id="out" style="display:none">
     <div id="notes"></div>
+
+    <div id="helper" class="card" style="display:none">
+      <h2 style="margin-bottom:0">Harry, your study helper</h2>
+      <p style="margin:2px 0 8px;color:var(--blue);font-weight:700"><em>Dive into the magical world of studies</em></p>
+      <p style="margin-top:0">Hi, I'm Harry, an AI study buddy. Ask me a question about these notes, or test yourself with a quiz. I can make mistakes, so please check important answers in your book.</p>
+      <div class="chips">
+        <button type="button" class="ghost" id="chipSimple">Explain simply</button>
+        <button type="button" class="ghost" id="chipExample">Give an example</button>
+        <button type="button" id="chipQuiz">📝 Quiz me</button>
+      </div>
+      <div id="chatLog"></div>
+      <form class="chat" id="chatForm">
+        <input type="text" id="chatInput" maxlength="500" placeholder="Ask Harry about your notes..." autocomplete="off">
+        <button type="submit">Send</button>
+      </form>
+      <p class="msg" id="chatStatus"></p>
+      <div id="quizBox"></div>
+      <p id="aiLeft" style="color:var(--muted);font-size:.9rem;margin-bottom:0"></p>
+    </div>
 
     <div id="rate" class="card" style="display:none">
       <h2>How did we do?</h2>
@@ -416,6 +455,8 @@ function showNotes(markdown) {
   $('notes').appendChild(out);
   $('ui').style.display = 'none';
   $('out').style.display = 'block';
+  notesText = markdown;
+  resetHelper();
   showRate();
   window.scrollTo(0, 0);
 }
@@ -532,6 +573,145 @@ async function openClasswork() {
 }
 $('classworkBtn').onclick = openClasswork;
 $('cwBack').onclick = leaveClasswork;
+
+// Study helper (chat and quiz)
+let notesText = '', chat = [], helperBusy = false;
+const aiHeaders = () => ({ 'Content-Type': 'application/json', 'x-student-id': student.id });
+function resetHelper() {
+  chat = [];
+  helperBusy = false;
+  $('chatLog').innerHTML = '';
+  $('quizBox').innerHTML = '';
+  $('chatStatus').textContent = '';
+  $('aiLeft').textContent = '';
+  $('helper').style.display = 'block';
+}
+function bubble(cls) {
+  const d = document.createElement('div');
+  d.className = 'bubble ' + cls;
+  $('chatLog').appendChild(d);
+  return d;
+}
+function setLeft(n) {
+  if (typeof n === 'number') $('aiLeft').textContent = 'You can ask Harry ' + n + ' more question' + (n === 1 ? '' : 's') + ' today';
+}
+function sendReport(kind, question, answer) {
+  fetch('/agent/report', { method: 'POST', headers: aiHeaders(), body: JSON.stringify({ kind, question, answer }) }).catch(() => {});
+}
+async function askHelper(question) {
+  question = String(question || '').trim();
+  if (!question || helperBusy) return;
+  helperBusy = true;
+  $('chatStatus').textContent = '';
+  bubble('me').textContent = question;
+  const bot = bubble('bot');
+  bot.textContent = 'Harry is thinking...';
+  try {
+    const res = await fetch('/agent/chat', {
+      method: 'POST', headers: aiHeaders(),
+      body: JSON.stringify({ notes: notesText, history: chat.slice(-6), question }),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Harry is busy. Please try again.');
+    bot.innerHTML = DOMPurify.sanitize(marked.parse(json.answer));
+    chat.push({ q: question, a: json.answer });
+    setLeft(json.remaining);
+    const rep = document.createElement('button');
+    rep.type = 'button';
+    rep.className = 'link';
+    rep.textContent = 'Report a bad answer';
+    rep.onclick = () => { sendReport('chat', question, json.answer); rep.textContent = 'Thanks, we will check it.'; rep.disabled = true; };
+    bot.appendChild(rep);
+  } catch (err) {
+    bot.remove();
+    $('chatStatus').textContent = err.message;
+  }
+  helperBusy = false;
+}
+$('chatForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const q = $('chatInput').value;
+  $('chatInput').value = '';
+  askHelper(q);
+});
+$('chipSimple').onclick = () => askHelper('Explain these notes in very simple words.');
+$('chipExample').onclick = () => askHelper('Give me one easy example from these notes.');
+$('chipQuiz').onclick = () => startQuiz();
+
+async function startQuiz() {
+  if (helperBusy) return;
+  helperBusy = true;
+  $('chatStatus').textContent = '';
+  $('quizBox').textContent = 'Harry is making your quiz...';
+  try {
+    const res = await fetch('/agent/quiz', { method: 'POST', headers: aiHeaders(), body: JSON.stringify({ notes: notesText }) });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Harry could not make a quiz. Please try again.');
+    setLeft(json.remaining);
+    renderQuiz(json.questions);
+  } catch (err) {
+    $('quizBox').textContent = '';
+    $('chatStatus').textContent = err.message;
+  }
+  helperBusy = false;
+}
+function renderQuiz(questions) {
+  const box = $('quizBox');
+  box.innerHTML = '';
+  let done = 0, score = 0;
+  const h = document.createElement('h3');
+  h.textContent = 'Quiz: tap the right answer';
+  h.style.margin = '18px 0 0';
+  box.appendChild(h);
+  function finish() {
+    const sc = document.createElement('div');
+    sc.className = 'score';
+    sc.textContent = 'Your score: ' + score + ' out of ' + questions.length + (score === questions.length ? ' - Great job!' : '');
+    box.appendChild(sc);
+    const again = document.createElement('button');
+    again.type = 'button';
+    again.className = 'ghost';
+    again.style.marginTop = '12px';
+    again.textContent = 'Another quiz';
+    again.onclick = () => startQuiz();
+    box.appendChild(again);
+    const rp = document.createElement('button');
+    rp.type = 'button';
+    rp.className = 'link';
+    rp.textContent = 'Report a problem with this quiz';
+    rp.onclick = () => { sendReport('quiz', 'Quiz', questions.map((x) => x.question).join(' | ')); rp.textContent = 'Thanks, we will check it.'; rp.disabled = true; };
+    box.appendChild(rp);
+  }
+  questions.forEach((q, qi) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'qz';
+    const p = document.createElement('p');
+    p.textContent = (qi + 1) + '. ' + q.question;
+    wrap.appendChild(p);
+    const ex = document.createElement('p');
+    ex.className = 'qex';
+    ex.textContent = q.explanation || '';
+    const btns = [];
+    q.options.forEach((opt, oi) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'qopt';
+      b.textContent = opt;
+      b.onclick = () => {
+        if (wrap.dataset.done) return;
+        wrap.dataset.done = '1';
+        btns.forEach((x, xi) => { x.disabled = true; if (xi === q.answer) x.classList.add('right'); });
+        if (oi === q.answer) score++; else b.classList.add('wrong');
+        ex.style.display = 'block';
+        if (++done === questions.length) finish();
+      };
+      btns.push(b);
+      wrap.appendChild(b);
+    });
+    wrap.appendChild(ex);
+    box.appendChild(wrap);
+  });
+}
 
 // Rating and review
 function paintStars() {
