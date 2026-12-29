@@ -603,23 +603,53 @@ NOTES:
 ${notes}
 """`;
 
+// The format we ask the AI to follow (the AI is allowed to ignore it, so parseQuiz is forgiving too)
+const QUIZ_SCHEMA = {
+  type: 'ARRAY',
+  items: {
+    type: 'OBJECT',
+    properties: {
+      question: { type: 'STRING' },
+      options: { type: 'ARRAY', items: { type: 'STRING' } },
+      answer: { type: 'INTEGER' },
+      explanation: { type: 'STRING' },
+    },
+    required: ['question', 'options', 'answer', 'explanation'],
+  },
+};
+
 function parseQuiz(text) {
+  let raw = String(text || '').replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, '').trim();
   let data;
-  try { data = JSON.parse(String(text).replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, '').trim()); } catch { return null; }
-  if (data && !Array.isArray(data) && Array.isArray(data.questions)) data = data.questions;
+  try { data = JSON.parse(raw); } catch {
+    const i = raw.indexOf('['), j = raw.lastIndexOf(']');
+    if (i < 0 || j <= i) return null;
+    try { data = JSON.parse(raw.slice(i, j + 1)); } catch { return null; }
+  }
+  if (!Array.isArray(data) && data && typeof data === 'object') data = Object.values(data).find(Array.isArray);
   if (!Array.isArray(data)) return null;
   const out = [];
   for (const q of data) {
-    if (!q || typeof q.question !== 'string' || !Array.isArray(q.options) || q.options.length !== 4) continue;
-    const answer = Number(q.answer);
-    if (!Number.isInteger(answer) || answer < 0 || answer > 3) continue;
-    const options = q.options.map((o) => String(o).slice(0, 200));
+    if (!q || typeof q !== 'object') continue;
+    const question = q.question || q.q;
+    let options = Array.isArray(q.options) ? q.options : q.choices;
+    if (typeof question !== 'string' || !Array.isArray(options)) continue;
+    options = options.map((o) => String(o && typeof o === 'object' ? (o.text || o.option || '') : o).slice(0, 200));
+    if (options.length !== 4 || options.some((o) => !o)) continue;
+    // The right answer can arrive as 0-3, "B", "B)" or the text of the option
+    const given = q.answer != null ? q.answer : q.correctAnswer != null ? q.correctAnswer : q.correct_answer != null ? q.correct_answer : q.correct;
+    let answer = -1;
+    const t = String(given == null ? '' : given).trim();
+    if (/^[0-3]$/.test(t)) answer = Number(t);
+    else if (/^\(?[A-Da-d][).:]?$/.test(t)) answer = t.replace(/[^A-Da-d]/g, '').toLowerCase().charCodeAt(0) - 97;
+    else answer = options.findIndex((o) => o.trim().toLowerCase() === t.toLowerCase());
+    if (answer < 0 || answer > 3) continue;
     const order = shuffle([0, 1, 2, 3]); // so the right answer is not always in the same place
     out.push({
-      question: q.question.slice(0, 300),
+      question: question.slice(0, 300),
       options: order.map((i) => options[i]),
       answer: order.indexOf(answer),
-      explanation: String(q.explanation || '').slice(0, 400),
+      explanation: String(q.explanation || q.reason || '').slice(0, 400),
     });
   }
   return out.length >= 3 ? out.slice(0, 5) : null;
@@ -656,13 +686,22 @@ app.post('/agent/quiz', express.json({ limit: '100kb' }), requireStudent, agentG
   if (notes.trim().length < 30) return res.status(400).json({ error: 'Make your notes first, then I can quiz you.' });
   const contents = [{ role: 'user', parts: [{ text: quizPrompt(req.student.standard, notes) }] }];
   let questions = null;
+  // Try 1 asks for a strict format. If that fails, try 2 asks in plain words.
   for (let attempt = 0; attempt < 2 && !questions; attempt++) {
     const result = await askGemini(null, {
-      contents, generationConfig: { responseMimeType: 'application/json', temperature: 0.7 },
-      rounds: 1, maxModels: 3, timeout: 40000,
+      contents,
+      generationConfig: attempt === 0
+        ? { responseMimeType: 'application/json', responseSchema: QUIZ_SCHEMA, temperature: 0.7 }
+        : { responseMimeType: 'application/json', temperature: 0.5 },
+      rounds: 1, maxModels: attempt === 0 ? 3 : 2, timeout: 40000,
     });
-    if (result.ok) questions = parseQuiz(textOf(result.data));
-    else console.error('Quiz failed:', JSON.stringify(result.data).slice(0, 300));
+    if (!result.ok) {
+      console.error(`Quiz failed (try ${attempt + 1}):`, JSON.stringify(result.data).slice(0, 400));
+      continue;
+    }
+    const text = textOf(result.data);
+    questions = parseQuiz(text);
+    if (!questions) console.error(`Quiz format problem (try ${attempt + 1}):`, text.slice(0, 400));
   }
   if (!questions) return res.status(502).json({ error: 'Harry could not make a quiz right now. Please try again.' });
   res.json({ questions, remaining: await aiCharge(req.student.id) });
