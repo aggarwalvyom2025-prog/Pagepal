@@ -40,7 +40,12 @@ button.link{background:none;color:var(--blue);padding:0;margin:0 0 0 8px;text-de
 .msg{min-height:1.5em;color:#c92a2a;margin:8px 0 0}
 .opt{display:flex;align-items:center;gap:10px;font-weight:600;margin-top:8px}
 .opt input{width:auto;margin:0;transform:scale(1.2)}
-button.alt{background:#0a6f82}
+button.alt{background:#c2410c}
+.promo{background:linear-gradient(135deg,#2b59ff,#9c36b5);color:#fff;border:0;text-align:center;padding:26px 22px}
+.promo h2{margin:0;font-size:clamp(1.4rem,4.5vw,1.9rem);line-height:1.2}
+.promo .tag{margin:6px 0 0;font-style:italic;font-weight:600;font-size:1.1rem}
+.promo .what{margin:14px auto 0;max-width:30em}
+.promo .go{display:inline-block;margin-top:16px;background:#fff;color:#1d3fd1;font:800 1rem "Bricolage Grotesque",system-ui,sans-serif;padding:10px 20px;border-radius:99px}
 .chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 .chips button{margin:0;padding:8px 14px;font-size:.95rem}
 .bubble{padding:10px 14px;border-radius:14px;margin-top:10px;max-width:92%;overflow-wrap:anywhere}
@@ -157,10 +162,18 @@ footer{text-align:center;color:var(--muted);padding:20px}
       </form>
     </div>
 
+    <!-- Introducing Harry (shown after sign-in) -->
+    <div id="harryPromo" class="card promo" style="display:none">
+      <h2>Introducing our new AI Agent Harry</h2>
+      <p class="tag">Dive into the magical world of studies</p>
+      <p class="what">Harry makes quizzes from notes and explains them simply</p>
+      <span class="go">Make notes to use our AI Agent ↓</span>
+    </div>
+
     <!-- Upload -->
     <div id="app" class="card" style="display:none">
       <p style="margin-top:0"><strong id="hello"></strong> <button class="link" id="switch">Not you? Sign out</button> <button class="link" id="editProfile">Edit class and school</button></p>
-      <button id="classworkBtn" class="alt" style="display:none;margin-top:0">☃️Happy Winters</button>
+      <button id="classworkBtn" class="alt" style="display:none;margin-top:0">❄️ Happy winters</button>
       <label class="drop" id="drop">
         <input type="file" id="files" accept="image/*" multiple hidden>
         <span id="dropText">📷 Tap to choose photos or take one with your camera</span>
@@ -277,7 +290,7 @@ let student = null, me = null, picked = [], reviewed = false, stars = 0, gReady 
 try { student = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
 
 function hideAll() {
-  ['register', 'profile', 'app', 'classwork'].forEach((id) => { $(id).style.display = 'none'; });
+  ['register', 'profile', 'app', 'classwork', 'harryPromo'].forEach((id) => { $(id).style.display = 'none'; });
 }
 function showSignIn(msg) {
   hideAll();
@@ -294,6 +307,7 @@ function showProfile() {
 function showApp() {
   hideAll();
   $('app').style.display = 'block';
+  $('harryPromo').style.display = 'block';
   $('hello').textContent = 'Hello, ' + student.name + '!';
   $('classworkBtn').style.display = me && me.classwork ? 'inline-block' : 'none';
 }
